@@ -42,27 +42,31 @@ dependencies {
   "androidDeviceTestImplementation"(libs.core)
 }
 
-tasks.register("copyWasmResources") {
-  dependsOn(":stockfish-multiplatform:extractStockfishWasm")
-  doLast {
-    copy {
-      from(
-        project(":stockfish-multiplatform")
-          .layout.projectDirectory.dir("src/wasmJsMain/resources/stockfish")
-      )
-      into(layout.projectDirectory.dir("src/wasmJsMain/resources/stockfish"))
-    }
-  }
+val library = project(":stockfish-multiplatform")
+
+kotlin.sourceSets {
+  getByName("androidDeviceTest").resources.srcDir(library.layout.buildDirectory.dir("networks"))
+  getByName("wasmJsTest").resources.srcDir(library.layout.buildDirectory.dir("test-web-engine"))
 }
 
-tasks.named("wasmJsProcessResources") { dependsOn("copyWasmResources") }
-
-tasks.named("clean") {
-  doLast { delete(layout.projectDirectory.dir("src/wasmJsMain/resources/stockfish")) }
+// Tests install the engine from the files the library build downloads, into a folder under build/,
+// so no test downloads at test time or touches the home folder.
+tasks.withType<Test>().configureEach {
+  dependsOn(":stockfish-multiplatform:downloadNnueNetworks")
+  systemProperty(
+    "stockfish.testNetworks",
+    library.layout.buildDirectory.dir("networks").get().asFile.absolutePath,
+  )
+  systemProperty(
+    "stockfish-multiplatform.storageDirectory",
+    layout.buildDirectory.dir("tmp/test-engine").get().asFile.absolutePath,
+  )
 }
+
+tasks.named("wasmJsTestProcessResources") { dependsOn(":stockfish-multiplatform:extractStockfishWasm") }
 
 afterEvaluate {
   tasks
-    .matching { it.name.contains("merge") && it.name.contains("JavaRes") }
-    .configureEach { dependsOn(":stockfish-multiplatform:copyNnueToAndroid") }
+    .matching { it.name.contains("DeviceTest") && it.name.contains("JavaRes") }
+    .configureEach { dependsOn(":stockfish-multiplatform:downloadNnueNetworks") }
 }

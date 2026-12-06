@@ -7,6 +7,8 @@ permissions:
   packages: write
 jobs:
   build-native:
+    # A networks-* release only hosts NNUE files; it publishes no library version.
+    if: ${{ !startsWith(github.event.release.tag_name, 'networks-') }}
     name: Build JVM native – ${{ matrix.variant }} (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -57,6 +59,7 @@ jobs:
   publish:
     name: Release build and publish
     needs: build-native
+    if: ${{ !startsWith(github.event.release.tag_name, 'networks-') }}
     # Must run on macOS so Kotlin/Native iOS targets (iosArm64, iosSimulatorArm64, iosX64)
     # can be compiled and published. Publishing from Linux silently omits the iOS klibs.
     runs-on: macos-latest
