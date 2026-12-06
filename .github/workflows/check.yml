@@ -44,6 +44,16 @@ jobs:
             jvm-native-${{ runner.os }}-stockfish-multiplatform-
       - name: Run JVM tests
         run: ./gradlew :${{ matrix.module }}:jvmTest
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: jvm-test-reports-${{ matrix.module }}
+          path: |
+            ${{ matrix.module }}/build/reports
+            ${{ matrix.module }}/build/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   android-test:
     name: Android tests (${{ matrix.module }})
@@ -120,6 +130,17 @@ jobs:
             adb shell settings put global transition_animation_scale 0.0
             adb shell settings put global animator_duration_scale 0.0
             ./gradlew :${{ matrix.module }}:connectedAndroidTest
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-test-reports-${{ matrix.module }}
+          path: |
+            ${{ matrix.module }}/build/reports
+            ${{ matrix.module }}/build/test-results
+            ${{ matrix.module }}/build/outputs/androidTest-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   ios-test:
     name: iOS tests (${{ matrix.module }})
@@ -151,6 +172,16 @@ jobs:
             ios-native-${{ runner.os }}-${{ matrix.module }}-
       - name: Run iOS simulator tests
         run: ./gradlew :${{ matrix.module }}:iosSimulatorArm64Test
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ios-test-reports-${{ matrix.module }}
+          path: |
+            ${{ matrix.module }}/build/reports
+            ${{ matrix.module }}/build/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   wasm-test:
     name: WASM tests (${{ matrix.module }})
@@ -178,3 +209,13 @@ jobs:
             wasm-stockfish-multiplatform-
       - name: Run WASM tests
         run: ./gradlew :${{ matrix.module }}:wasmJsTest
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: wasm-test-reports-${{ matrix.module }}
+          path: |
+            ${{ matrix.module }}/build/reports
+            ${{ matrix.module }}/build/test-results
+          if-no-files-found: ignore
+          retention-days: 14
