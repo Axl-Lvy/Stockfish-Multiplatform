@@ -3,12 +3,21 @@ package fr.axl_lvy.stockfish_multiplatform
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-/** Keeps the NNUE networks in [directory], one checked file per network. */
-internal class NetworkStore(private val directory: () -> File) : EngineStore {
+/**
+ * Keeps the NNUE networks in [directory], one checked file per network. Other files in [directory]
+ * are left alone.
+ */
+internal class NetworkStore(
+  private val connectTimeout: Duration = 15.seconds,
+  private val readTimeout: Duration = 30.seconds,
+  private val directory: () -> File,
+) : EngineStore {
 
   override fun installed(): StockfishVariant? {
     val dir = directory()
@@ -49,7 +58,11 @@ internal class NetworkStore(private val directory: () -> File) : EngineStore {
 
   override fun remove(keep: StockfishVariant?) {
     val needed = keep?.let(::networksOf).orEmpty()
-    directory().listFiles()?.filter { it.name !in needed }?.forEach { it.delete() }
+    val dir = directory()
+    for (name in NETWORK_SIZES.keys) {
+      dir.resolve("$name.tmp").delete()
+      if (name !in needed) dir.resolve(name).delete()
+    }
   }
 
   override fun sizeOnDisk(): Long =
@@ -65,7 +78,12 @@ internal class NetworkStore(private val directory: () -> File) : EngineStore {
   private fun download(name: String, tmp: File, onProgress: (Long) -> Unit) {
     val url = URI(stockfishSources.networkBaseUrl.trimEnd('/') + "/" + name).toURL()
     val digest = MessageDigest.getInstance("SHA-256")
-    url.openStream().use { input ->
+    val connection =
+      url.openConnection().apply {
+        connectTimeout = this@NetworkStore.connectTimeout.inWholeMilliseconds.toInt()
+        readTimeout = this@NetworkStore.readTimeout.inWholeMilliseconds.toInt()
+      }
+    connection.getInputStream().use { input ->
       tmp.outputStream().use { output ->
         val buffer = ByteArray(BUFFER_SIZE)
         var received = 0L

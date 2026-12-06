@@ -5,7 +5,7 @@ import java.io.File
 /** Folder of the networks that versions before on-demand install extracted to `cacheDir`. */
 internal const val LEGACY_NETWORK_FOLDER = "stockfish-nnue"
 
-private val androidStore = NetworkStore(::androidNetworkDirectory)
+private val androidStore = NetworkStore(directory = ::androidNetworkDirectory)
 
 private val hostFallbackDirectory: File by lazy {
   System.getProperty("stockfish-multiplatform.storageDirectory")?.let(::File)

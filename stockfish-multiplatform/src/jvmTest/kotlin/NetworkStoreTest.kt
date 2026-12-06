@@ -7,10 +7,13 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldMatch
 import io.kotest.matchers.types.shouldBeInstanceOf
 import java.io.File
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -18,6 +21,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -202,6 +206,64 @@ class NetworkStoreTest {
       }
 
     liteEngine.isClosed shouldBe true
+    bestMove shouldMatch MOVE_PATTERN
+  }
+
+  @Test
+  fun stalledServerFailsTheDownload() {
+    ServerSocket(0).use { server ->
+      thread(isDaemon = true) { runCatching { server.accept() } }
+      stockfishSources = StockfishSources(networkBaseUrl = "http://127.0.0.1:${server.localPort}/")
+      val store = NetworkStore(readTimeout = 300.milliseconds) { storage }
+      var failure: Throwable? = null
+
+      val download =
+        thread(isDaemon = true) {
+          failure =
+            runCatching { runBlocking { store.fetch(StockfishVariant.LITE, null) { _, _ -> } } }
+              .exceptionOrNull()
+        }
+      download.join(10_000)
+
+      download.isAlive shouldBe false
+      failure.shouldBeInstanceOf<java.net.SocketTimeoutException>()
+    }
+  }
+
+  @Test
+  fun uninstallKeepsFilesThatAreNotNetworks() = runTest {
+    storage.resolve("notes.txt").writeText("not a network")
+    installStockfish(StockfishVariant.LITE)
+
+    uninstallStockfish()
+
+    storageFiles() shouldContainExactly listOf("notes.txt")
+  }
+
+  @Test
+  fun networksDeletedFromOutsideFailWithNotInstalled() = runTest {
+    installStockfish(StockfishVariant.LITE)
+    getStockfish().close()
+
+    storage.resolve(SMALL_NET).delete()
+
+    shouldThrow<StockfishNotInstalledException> { getStockfish() }
+    installedStockfish.value shouldBe StockfishInstall.None
+  }
+
+  @Test
+  fun bigNetworkDeletedFromOutsideStartsTheLiteEngine() = runTest {
+    installStockfish(StockfishVariant.FULL)
+    getStockfish().close()
+
+    storage.resolve(BIG_NET).delete()
+    val bestMove =
+      getStockfish().use { engine ->
+        engine.setPosition()
+        engine.search(depth = 5).bestMove
+      }
+
+    installedStockfish.value shouldBe StockfishInstall.Installed(StockfishVariant.LITE)
     bestMove shouldMatch MOVE_PATTERN
   }
 

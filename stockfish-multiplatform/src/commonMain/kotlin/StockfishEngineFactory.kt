@@ -40,7 +40,13 @@ public suspend fun getStockfish(): StockfishEngine = factoryMutex.withLock {
     }
 }
 
-/** Closes the cached engine, so the next [getStockfish] starts one with the current install. */
-internal suspend fun closeCachedEngine() {
-  factoryMutex.withLock { cachedEngine?.close() }
+/**
+ * Closes the cached engine and runs [change] before any [getStockfish] can start a new one, so the
+ * next engine sees the files and the install state [change] leaves.
+ */
+internal suspend fun replaceEngine(change: () -> Unit) {
+  factoryMutex.withLock {
+    cachedEngine?.close()
+    change()
+  }
 }

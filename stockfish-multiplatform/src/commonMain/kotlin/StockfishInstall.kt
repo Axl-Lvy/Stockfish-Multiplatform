@@ -112,9 +112,10 @@ public suspend fun installStockfish(variant: StockfishVariant) {
       engineDownloadState.value = EngineDownload.Failed(e.message ?: e.toString())
       throw e
     }
-    closeCachedEngine()
-    store.remove(keep = variant)
-    installState.value = StockfishInstall.Installed(variant)
+    replaceEngine {
+      store.remove(keep = variant)
+      installState.value = StockfishInstall.Installed(variant)
+    }
     engineDownloadState.value = EngineDownload.Done
   }
 }
@@ -123,9 +124,10 @@ public suspend fun installStockfish(variant: StockfishVariant) {
 public suspend fun uninstallStockfish() {
   val store = platformEngineStore() ?: return
   installMutex.withLock {
-    closeCachedEngine()
-    store.remove(keep = null)
-    installState.value = StockfishInstall.None
+    replaceEngine {
+      store.remove(keep = null)
+      installState.value = StockfishInstall.None
+    }
     engineDownloadState.value = EngineDownload.NotStarted
   }
 }
@@ -150,10 +152,24 @@ private fun readInstall(): StockfishInstall {
   return store.installed()?.let { StockfishInstall.Installed(it) } ?: StockfishInstall.None
 }
 
-/** Variant [getStockfish] starts, or throws when nothing is installed. */
-internal fun runnableVariant(): StockfishVariant =
-  when (val install = installedStockfish.value) {
+/**
+ * Variant [getStockfish] starts, or throws when nothing is installed. Files deleted from outside
+ * this process downgrade the install first, because Stockfish exits the process when a network it
+ * was given is missing.
+ */
+internal fun runnableVariant(): StockfishVariant {
+  dropMissingNetworks()
+  return when (val install = installedStockfish.value) {
     StockfishInstall.None -> throw StockfishNotInstalledException()
     is StockfishInstall.Installed -> install.variant
     is StockfishInstall.BuiltIn -> install.variant
   }
+}
+
+private fun dropMissingNetworks() {
+  val store = platformEngineStore() ?: return
+  val expected = (installState.value as? StockfishInstall.Installed)?.variant ?: return
+  val onDisk = store.installed()
+  if (onDisk == expected || onDisk == StockfishVariant.FULL) return
+  installState.value = onDisk?.let { StockfishInstall.Installed(it) } ?: StockfishInstall.None
+}
