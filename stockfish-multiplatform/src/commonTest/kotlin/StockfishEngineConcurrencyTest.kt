@@ -46,6 +46,8 @@ class StockfishEngineConcurrencyTest {
   @Test
   fun concurrentSetPositionShouldNotCrash() =
     runTest(timeout = 60.seconds) {
+      installTestEngine()
+
       getStockfish().use { engine ->
         withContext(Dispatchers.Default) {
           repeat(50) { batch ->
@@ -78,6 +80,8 @@ class StockfishEngineConcurrencyTest {
     // the (large, for the full module) NNUE network from a CDN, which is far slower than the
     // in-process JNI/native backends, so the tighter budgets used elsewhere are not enough here.
     runTest(timeout = 300.seconds) {
+      installTestEngine()
+
       getStockfish().use { engine ->
         engine.setOption("Threads", "4")
 
@@ -128,6 +132,8 @@ class StockfishEngineConcurrencyTest {
   @Test
   fun closeWhileSearchActiveShouldNotCrash() =
     runTest(timeout = 120.seconds) {
+      installTestEngine()
+
       withContext(Dispatchers.Default + SupervisorJob()) {
         val engine = getStockfish()
         engine.setPosition(fen = positions.first())
@@ -151,6 +157,8 @@ class StockfishEngineConcurrencyTest {
   @Test
   fun stopThenCloseWhileSearchActiveShouldNotCrash() =
     runTest(timeout = 120.seconds) {
+      installTestEngine()
+
       withContext(Dispatchers.Default + SupervisorJob()) {
         val engine = getStockfish()
         engine.setPosition(fen = positions.first())

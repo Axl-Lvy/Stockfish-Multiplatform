@@ -4,7 +4,7 @@ import kotlin.concurrent.Volatile
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal expect suspend fun createStockfishInternal(): StockfishEngine
+internal expect suspend fun createStockfishInternal(variant: StockfishVariant): StockfishEngine
 
 private val factoryMutex = Mutex()
 @Volatile private var cachedEngine: StockfishEngine? = null
@@ -28,7 +28,19 @@ internal fun clearCachedEngine(engine: StockfishEngine) {
  * previous one has been [closed][StockfishEngine.close], in which case a fresh engine is created.
  *
  * Thread-safe: concurrent callers will never create two engines.
+ *
+ * @throws StockfishNotInstalledException when [installedStockfish] is [StockfishInstall.None]
  */
 public suspend fun getStockfish(): StockfishEngine = factoryMutex.withLock {
-  cachedEngine?.takeUnless { it.isClosed } ?: createStockfishInternal().also { cachedEngine = it }
+  cachedEngine?.takeUnless { it.isClosed }
+    ?: createStockfishInternal(runnableVariant()).also {
+      cachedEngine = it
+      // An engine installed in an earlier run needed no download in this one.
+      engineDownloadState.compareAndSet(EngineDownload.NotStarted, EngineDownload.Done)
+    }
+}
+
+/** Closes the cached engine, so the next [getStockfish] starts one with the current install. */
+internal suspend fun closeCachedEngine() {
+  factoryMutex.withLock { cachedEngine?.close() }
 }

@@ -96,6 +96,7 @@ kotlin {
   sourceSets {
     commonMain {
       kotlin.srcDir("$fullModuleDir/src/commonMain/kotlin")
+      kotlin.srcDir(layout.buildDirectory.dir("generated/artifact"))
       dependencies { implementation(libs.kotlinx.coroutines.core) }
     }
     commonTest {
@@ -128,6 +129,11 @@ kotlin {
       kotlin.srcDir(layout.buildDirectory.dir("generated/wasmCdn"))
     }
     wasmJsTest { kotlin.srcDir("$fullModuleDir/src/wasmJsTest/kotlin") }
+    jvmTest { kotlin.srcDir("$fullModuleDir/src/jvmTestSupport/kotlin") }
+    getByName("androidHostTest").kotlin.srcDir("$fullModuleDir/src/jvmTestSupport/kotlin")
+    getByName("androidDeviceTest")
+      .kotlin
+      .srcDir("$fullModuleDir/src/androidDeviceTestSupport/kotlin")
 
     val iosMain =
       maybeCreate("iosMain").apply {
@@ -137,6 +143,14 @@ kotlin {
     getByName("iosArm64Main").dependsOn(iosMain)
     getByName("iosSimulatorArm64Main").dependsOn(iosMain)
     getByName("iosX64Main").dependsOn(iosMain)
+    val iosTest =
+      maybeCreate("iosTest").apply {
+        dependsOn(commonTest.get())
+        kotlin.srcDir("$fullModuleDir/src/iosTest/kotlin")
+      }
+    getByName("iosArm64Test").dependsOn(iosTest)
+    getByName("iosSimulatorArm64Test").dependsOn(iosTest)
+    getByName("iosX64Test").dependsOn(iosTest)
   }
 }
 
@@ -192,6 +206,33 @@ mavenPublishing {
   }
 }
 
+// Generate ArtifactConfig.kt: which engine this artifact ships, shared by every platform.
+tasks.register("generateArtifactConfig") {
+  description = "Generate ArtifactConfig.kt with the artifact's bundled engine"
+  group = "Resources"
+  val outputDir = layout.buildDirectory.dir("generated/artifact")
+  outputs.dir(outputDir)
+  doLast {
+    val dir = outputDir.get().asFile
+    dir.mkdirs()
+    dir
+      .resolve("ArtifactConfig.kt")
+      .writeText(
+        """
+        |package fr.axl_lvy.stockfish_multiplatform
+        |
+        |/** Variant of the engine this artifact ships or installs by default. */
+        |internal val BUNDLED_VARIANT = StockfishVariant.LITE
+        |
+        |/** Whether this artifact ships its networks, so nothing is installed at runtime. */
+        |internal const val NETWORKS_BUNDLED = true
+        """
+          .trimMargin()
+          .trim() + "\n"
+      )
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Generate NnueConfig.kt with lite NNUE filenames
 // ---------------------------------------------------------------------------
@@ -210,9 +251,6 @@ tasks.register("generateNnueConfig") {
       |package fr.axl_lvy.stockfish_multiplatform
       |
       |internal val NNUE_FILES = listOf("$nnueSmallName")
-      |
-      |/** Variant of the networks this artifact bundles. */
-      |internal val BUNDLED_VARIANT = StockfishVariant.LITE
       """
           .trimMargin()
           .trim() + "\n"
@@ -250,7 +288,7 @@ tasks.configureEach {
       name.startsWith("compileAndroid") ||
       name.contains("sourcesJar", ignoreCase = true)
   ) {
-    dependsOn("generateNnueConfig", "generateWasmCdnConfig")
+    dependsOn("generateNnueConfig", "generateWasmCdnConfig", "generateArtifactConfig")
   }
 }
 

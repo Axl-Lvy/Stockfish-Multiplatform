@@ -102,6 +102,17 @@ kotlin {
       implementation(libs.kotlinx.coroutines.test)
     }
 
+    commonMain.get().kotlin.srcDir(layout.buildDirectory.dir("generated/artifact"))
+    jvmTest.get().kotlin.srcDir("src/jvmTestSupport/kotlin")
+    getByName("androidHostTest").kotlin.srcDir("src/jvmTestSupport/kotlin")
+    getByName("androidDeviceTest") {
+      kotlin.srcDir("src/androidDeviceTestSupport/kotlin")
+      resources.srcDir(layout.buildDirectory.dir("networks"))
+    }
+    val iosTest = maybeCreate("iosTest").apply { dependsOn(commonTest.get()) }
+    getByName("iosArm64Test").dependsOn(iosTest)
+    getByName("iosSimulatorArm64Test").dependsOn(iosTest)
+    getByName("iosX64Test").dependsOn(iosTest)
     wasmJsMain.get().kotlin.srcDir(layout.buildDirectory.dir("generated/wasmCdn"))
     androidMain.dependencies { implementation(libs.android.startup) }
   }
@@ -198,7 +209,7 @@ tasks.register<Download>("downloadNnueBig") {
   description = "Download Stockfish big NNUE network"
   group = "Resources"
   src("https://tests.stockfishchess.org/api/nn/nn-c288c895ea92.nnue")
-  dest(layout.projectDirectory.file("src/jvmMain/resources/stockfish/nn-c288c895ea92.nnue"))
+  dest(layout.buildDirectory.file("networks/nn-c288c895ea92.nnue"))
   onlyIfModified(true)
   overwrite(false)
 }
@@ -207,7 +218,7 @@ tasks.register<Download>("downloadNnueSmall") {
   description = "Download Stockfish small NNUE network"
   group = "Resources"
   src("https://tests.stockfishchess.org/api/nn/nn-37f18f62d772.nnue")
-  dest(layout.projectDirectory.file("src/jvmMain/resources/stockfish/nn-37f18f62d772.nnue"))
+  dest(layout.buildDirectory.file("networks/nn-37f18f62d772.nnue"))
   onlyIfModified(true)
   overwrite(false)
 }
@@ -402,7 +413,7 @@ tasks.register("compileIosNative") {
   onlyIf { System.getProperty("os.name").lowercase().contains("mac") }
   doLast {
     val cmakeSrcDir = layout.projectDirectory.dir("src/iosMain/cpp").asFile.absolutePath
-    val nnueDir = layout.projectDirectory.dir("src/jvmMain/resources/stockfish").asFile.absolutePath
+    val nnueDir = layout.buildDirectory.dir("networks").get().asFile.absolutePath
 
     data class IosTarget(val archDir: String, val arch: String, val sysroot: String?)
 
@@ -481,12 +492,28 @@ tasks.register("DownloadCompile") {
   )
 }
 
-tasks.named("jvmProcessResources") { dependsOn("downloadNnueNetworks", "compileJvmNative") }
+tasks.named("jvmProcessResources") { dependsOn("compileJvmNative") }
+
+// Tests install the engine from the downloaded networks, into a folder under build/, so no test
+// downloads at test time or touches the home folder.
+tasks.withType<Test>().configureEach {
+  dependsOn("downloadNnueNetworks")
+  systemProperty(
+    "stockfish.testNetworks",
+    layout.buildDirectory.dir("networks").get().asFile.absolutePath,
+  )
+  systemProperty(
+    "stockfish-multiplatform.storageDirectory",
+    layout.buildDirectory.dir("tmp/test-engine").get().asFile.absolutePath,
+  )
+}
 
 tasks.named("wasmJsProcessResources") { dependsOn("extractStockfishWasm") }
 
 afterEvaluate {
-  tasks.matching { it.name.contains("JavaRes") }.configureEach { dependsOn("copyNnueToAndroid") }
+  tasks
+    .matching { it.name.contains("DeviceTest") && it.name.contains("JavaRes") }
+    .configureEach { dependsOn("downloadNnueNetworks") }
   tasks
     .matching { it.name.contains("merge") && it.name.contains("JniLibFolders") }
     .configureEach { dependsOn("compileAndroidNative") }
@@ -503,9 +530,34 @@ tasks.named("clean") {
     delete(layout.projectDirectory.dir("cpp/stockfish"))
     delete(layout.projectDirectory.dir("src/androidHostTest/jniLibs"))
     delete(layout.projectDirectory.dir("src/androidMain/jniLibs"))
-    delete(layout.projectDirectory.dir("src/androidMain/resources/stockfish"))
-    delete(layout.projectDirectory.dir("src/androidHostTest/resources/stockfish"))
     logger.lifecycle("Cleaned Stockfish resources and source directories")
+  }
+}
+
+// Generate ArtifactConfig.kt: which engine this artifact ships, shared by every platform.
+tasks.register("generateArtifactConfig") {
+  description = "Generate ArtifactConfig.kt with the artifact's bundled engine"
+  group = "Resources"
+  val outputDir = layout.buildDirectory.dir("generated/artifact")
+  outputs.dir(outputDir)
+  doLast {
+    val dir = outputDir.get().asFile
+    dir.mkdirs()
+    dir
+      .resolve("ArtifactConfig.kt")
+      .writeText(
+        """
+        |package fr.axl_lvy.stockfish_multiplatform
+        |
+        |/** Variant of the engine this artifact ships or installs by default. */
+        |internal val BUNDLED_VARIANT = StockfishVariant.FULL
+        |
+        |/** Whether this artifact ships its networks, so nothing is installed at runtime. */
+        |internal const val NETWORKS_BUNDLED = false
+        """
+          .trimMargin()
+          .trim() + "\n"
+      )
   }
 }
 
@@ -526,9 +578,6 @@ tasks.register("generateNnueConfig") {
         |package fr.axl_lvy.stockfish_multiplatform
         |
         |internal val NNUE_FILES = listOf("nn-c288c895ea92.nnue", "nn-37f18f62d772.nnue")
-        |
-        |/** Variant of the networks this artifact bundles. */
-        |internal val BUNDLED_VARIANT = StockfishVariant.FULL
         """
           .trimMargin()
           .trim() + "\n"
@@ -566,29 +615,7 @@ tasks.configureEach {
       name.startsWith("compileAndroid") ||
       name.contains("sourcesJar", ignoreCase = true)
   ) {
-    dependsOn("generateNnueConfig", "generateWasmCdnConfig")
-  }
-}
-
-// Copy NNUE files to Android resources and host test resources
-tasks.register("copyNnueToAndroid") {
-  description = "Copy NNUE network files to Android resources and host test resources"
-  group = "Resources"
-  dependsOn("downloadNnueNetworks")
-  doLast {
-    val nnueFiles = listOf("nn-c288c895ea92.nnue", "nn-37f18f62d772.nnue")
-    val dirs =
-      listOf(
-        layout.projectDirectory.dir("src/androidMain/resources/stockfish").asFile,
-        layout.projectDirectory.dir("src/androidHostTest/resources/stockfish").asFile,
-      )
-    for (dir in dirs) {
-      dir.mkdirs()
-      for (nnue in nnueFiles) {
-        val src = layout.projectDirectory.file("src/jvmMain/resources/stockfish/$nnue").asFile
-        if (src.exists()) src.copyTo(file("${dir.absolutePath}/$nnue"), overwrite = true)
-      }
-    }
+    dependsOn("generateNnueConfig", "generateWasmCdnConfig", "generateArtifactConfig")
   }
 }
 
