@@ -124,11 +124,11 @@ kotlin {
       dependencies { implementation(libs.android.startup) }
     }
 
-    wasmJsMain {
-      kotlin.srcDir("$fullModuleDir/src/wasmJsMain/kotlin")
-      kotlin.srcDir(layout.buildDirectory.dir("generated/wasmCdn"))
+    wasmJsMain { kotlin.srcDir("$fullModuleDir/src/wasmJsMain/kotlin") }
+    wasmJsTest {
+      kotlin.srcDir("$fullModuleDir/src/wasmJsTestSupport/kotlin")
+      resources.srcDir(layout.buildDirectory.dir("test-web-engine"))
     }
-    wasmJsTest { kotlin.srcDir("$fullModuleDir/src/wasmJsTest/kotlin") }
     jvmTest { kotlin.srcDir("$fullModuleDir/src/jvmTestSupport/kotlin") }
     getByName("androidHostTest").kotlin.srcDir("$fullModuleDir/src/jvmTestSupport/kotlin")
     getByName("androidDeviceTest")
@@ -258,37 +258,13 @@ tasks.register("generateNnueConfig") {
   }
 }
 
-tasks.register("generateWasmCdnConfig") {
-  description = "Generate WasmCdnConfig.kt with CDN URLs for Stockfish WASM lite files"
-  group = "Resources"
-  val outputDir = layout.buildDirectory.dir("generated/wasmCdn")
-  outputs.dir(outputDir)
-  doLast {
-    val dir = outputDir.get().asFile
-    dir.mkdirs()
-    dir
-      .resolve("WasmCdnConfig.kt")
-      .writeText(
-        """
-        |package fr.axl_lvy.stockfish_multiplatform
-        |
-        |internal const val STOCKFISH_JS_CDN_URL = "https://unpkg.com/stockfish@18.0.5/bin/stockfish-18-lite.js"
-        |internal const val STOCKFISH_WASM_CDN_URL = "https://unpkg.com/stockfish@18.0.5/bin/stockfish-18-lite.wasm"
-        |internal const val STOCKFISH_WASM_SIZE_BYTES = 7_093_151L
-        """
-          .trimMargin()
-          .trim() + "\n"
-      )
-  }
-}
-
 tasks.configureEach {
   if (
     name.contains("compileKotlin") ||
       name.startsWith("compileAndroid") ||
       name.contains("sourcesJar", ignoreCase = true)
   ) {
-    dependsOn("generateNnueConfig", "generateWasmCdnConfig", "generateArtifactConfig")
+    dependsOn("generateNnueConfig", "generateArtifactConfig")
   }
 }
 
@@ -353,7 +329,6 @@ tasks.register("createResourceDirectories") {
   doLast {
     mkdir("src/jvmMain/resources/stockfish")
     mkdir("src/iosMain/resources/stockfish")
-    mkdir("src/wasmJsMain/resources/stockfish")
   }
 }
 
@@ -541,8 +516,7 @@ tasks.register("compileIosNative") {
 }
 
 // ---------------------------------------------------------------------------
-// WASM — download .wasm binary only (lite variant, renamed to standard name).
-// The .js file is committed to the repo (patched for blob Worker URL handling).
+// The wasm tests serve the npm lite engine files locally, so no test downloads from the CDN.
 // ---------------------------------------------------------------------------
 tasks.register<Download>("downloadStockfishWasmPackage") {
   description = "Download Stockfish.js npm package"
@@ -552,24 +526,16 @@ tasks.register<Download>("downloadStockfishWasmPackage") {
   onlyIfModified(true)
 }
 
-tasks.register("extractStockfishWasm") {
-  description = "Extract Stockfish .wasm binary from npm package (lite variant)"
+tasks.register<Copy>("extractStockfishWasm") {
+  description = "Extract the Stockfish web engine files that the wasm tests serve locally"
   group = "Resources"
-  dependsOn("downloadStockfishWasmPackage", "createResourceDirectories")
-  inputs.file(layout.buildDirectory.file("stockfish-js-package.tgz"))
-  outputs.file(layout.projectDirectory.file("src/wasmJsMain/resources/stockfish/stockfish-18.wasm"))
-  doLast {
-    copy {
-      from(tarTree(resources.gzip(layout.buildDirectory.file("stockfish-js-package.tgz"))))
-      into(layout.buildDirectory.dir("stockfish-js-extracted"))
-    }
-    copy {
-      from(layout.buildDirectory.file("stockfish-js-extracted/package/bin/stockfish-18-lite.wasm"))
-      into(layout.projectDirectory.dir("src/wasmJsMain/resources/stockfish"))
-      rename("stockfish-18-lite\\.wasm", "stockfish-18.wasm")
-    }
-    delete(layout.buildDirectory.dir("stockfish-js-extracted"))
+  dependsOn("downloadStockfishWasmPackage")
+  from(tarTree(resources.gzip(layout.buildDirectory.file("stockfish-js-package.tgz")))) {
+    include("package/bin/stockfish-18-lite.js", "package/bin/stockfish-18-lite.wasm")
+    eachFile { path = name }
+    includeEmptyDirs = false
   }
+  into(layout.buildDirectory.dir("test-web-engine/stockfish-test"))
 }
 
 // ---------------------------------------------------------------------------
@@ -583,7 +549,7 @@ tasks.register("DownloadCompile") {
 
 tasks.named("jvmProcessResources") { dependsOn("downloadNnueNetworks", "compileJvmNative") }
 
-tasks.named("wasmJsProcessResources") { dependsOn("extractStockfishWasm") }
+tasks.named("wasmJsTestProcessResources") { dependsOn("extractStockfishWasm") }
 
 tasks.withType<Test> {
   testLogging {
