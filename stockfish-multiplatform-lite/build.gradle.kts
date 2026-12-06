@@ -210,6 +210,9 @@ tasks.register("generateNnueConfig") {
       |package fr.axl_lvy.stockfish_multiplatform
       |
       |internal val NNUE_FILES = listOf("$nnueSmallName")
+      |
+      |/** Variant of the networks this artifact bundles. */
+      |internal val BUNDLED_VARIANT = StockfishVariant.LITE
       """
           .trimMargin()
           .trim() + "\n"
@@ -298,95 +301,6 @@ tasks.register("patchStockfishForLite") {
 #endif // __LITE_NET__""",
           )
         evaluateH.writeText(patchedFinal)
-      }
-    }
-
-    // Patch evaluate.cpp — when __LITE_NET__, always use small network only
-    val evaluateCpp = file("$sfDir/evaluate.cpp")
-    if (evaluateCpp.exists()) {
-      var src = evaluateCpp.readText()
-      if (!src.contains("__LITE_NET__")) {
-        // Patch the main evaluate() function
-        src =
-          src.replace(
-            """    bool smallNet           = use_smallnet(pos);
-    auto [psqt, positional] = smallNet ? networks.small.evaluate(pos, accumulators, caches.small)
-                                       : networks.big.evaluate(pos, accumulators, caches.big);
-
-    Value nnue = (125 * psqt + 131 * positional) / 128;
-
-    // Re-evaluate the position when higher eval accuracy is worth the time spent
-    if (smallNet && (std::abs(nnue) < 277))
-    {
-        std::tie(psqt, positional) = networks.big.evaluate(pos, accumulators, caches.big);
-        nnue                       = (125 * psqt + 131 * positional) / 128;
-        smallNet                   = false;
-    }""",
-            """#ifdef __LITE_NET__
-    auto [psqt, positional] = networks.small.evaluate(pos, accumulators, caches.small);
-    bool smallNet           = true;
-#else
-    bool smallNet           = use_smallnet(pos);
-    auto [psqt, positional] = smallNet ? networks.small.evaluate(pos, accumulators, caches.small)
-                                       : networks.big.evaluate(pos, accumulators, caches.big);
-#endif
-
-    Value nnue = (125 * psqt + 131 * positional) / 128;
-
-#ifndef __LITE_NET__
-    // Re-evaluate the position when higher eval accuracy is worth the time spent
-    if (smallNet && (std::abs(nnue) < 277))
-    {
-        std::tie(psqt, positional) = networks.big.evaluate(pos, accumulators, caches.big);
-        nnue                       = (125 * psqt + 131 * positional) / 128;
-        smallNet                   = false;
-    }
-#endif""",
-          )
-
-        // Patch the trace() function
-        src =
-          src.replace(
-            """    auto [psqt, positional] = networks.big.evaluate(pos, *accumulators, caches->big);""",
-            """#ifdef __LITE_NET__
-    auto [psqt, positional] = networks.small.evaluate(pos, *accumulators, caches->small);
-#else
-    auto [psqt, positional] = networks.big.evaluate(pos, *accumulators, caches->big);
-#endif""",
-          )
-
-        evaluateCpp.writeText(src)
-      }
-    }
-
-    // Patch engine.cpp — skip big network loading/verification when __LITE_NET__
-    val engineCpp = file("$sfDir/engine.cpp")
-    if (engineCpp.exists()) {
-      var src = engineCpp.readText()
-      if (!src.contains("__LITE_NET__")) {
-        // Patch load_networks()
-        src =
-          src.replace(
-            """        networks_.big.load(binaryDirectory, options["EvalFile"]);
-        networks_.small.load(binaryDirectory, options["EvalFileSmall"]);""",
-            """#ifndef __LITE_NET__
-        networks_.big.load(binaryDirectory, options["EvalFile"]);
-#endif
-        networks_.small.load(binaryDirectory, options["EvalFileSmall"]);""",
-          )
-
-        // Patch verify_networks()
-        src =
-          src.replace(
-            """    networks->big.verify(options["EvalFile"], onVerifyNetworks);
-    networks->small.verify(options["EvalFileSmall"], onVerifyNetworks);""",
-            """#ifndef __LITE_NET__
-    networks->big.verify(options["EvalFile"], onVerifyNetworks);
-#endif
-    networks->small.verify(options["EvalFileSmall"], onVerifyNetworks);""",
-          )
-
-        engineCpp.writeText(src)
       }
     }
   }

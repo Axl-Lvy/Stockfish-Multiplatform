@@ -2,7 +2,7 @@ package fr.axl_lvy.stockfish_multiplatform
 
 import java.io.File
 
-internal class AndroidStockfishEngine : JniStockfishEngine() {
+internal class AndroidStockfishEngine : JniStockfishEngine(BUNDLED_VARIANT) {
   override fun loadNativeLibrary(): String {
     System.loadLibrary("stockfishjni")
     return extractNnue()

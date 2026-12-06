@@ -3,7 +3,7 @@ package fr.axl_lvy.stockfish_multiplatform
 import java.io.File
 import kotlin.io.path.createTempDirectory
 
-internal class JvmStockfishEngine : JniStockfishEngine() {
+internal class JvmStockfishEngine : JniStockfishEngine(BUNDLED_VARIANT) {
   override fun loadNativeLibrary(): String {
     val osName = System.getProperty("os.name").lowercase()
     val libName =

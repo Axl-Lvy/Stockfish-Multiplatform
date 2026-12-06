@@ -218,11 +218,66 @@ tasks.register("downloadNnueNetworks") {
   dependsOn("downloadNnueBig", "downloadNnueSmall")
 }
 
+// Patch Stockfish so the lite network choice is made at runtime (Eval::LiteNet), not at compile
+// time. The lite module still defines __LITE_NET__, which only changes the flag's default.
+tasks.register("patchStockfishForRuntimeLite") {
+  description = "Patch Stockfish to choose the lite network at runtime"
+  group = "Resources"
+  dependsOn("downloadStockfishSource")
+  val sfDir = layout.projectDirectory.dir("cpp/stockfish")
+  outputs.upToDateWhen { false }
+  doLast {
+    val dir = sfDir.asFile
+    fun patch(name: String, vararg replacements: Pair<String, String>) {
+      val file = dir.resolve(name)
+      var src = file.readText()
+      if (src.contains("LiteNet")) return
+      if (name != "evaluate.h" && src.contains("__LITE_NET__")) {
+        throw GradleException(
+          "$file carries the old compile-time lite patch: delete $dir and build again"
+        )
+      }
+      for ((from, to) in replacements) {
+        if (!src.contains(from)) throw GradleException("Cannot patch $file: text not found:\n$from")
+        src = src.replace(from, to)
+      }
+      file.writeText(src)
+    }
+    patch(
+      "evaluate.h",
+      "namespace NNUE {\nstruct Networks;" to
+        "// When true, the engine loads and evaluates with the small network only. Set it before the\n" +
+          "// Engine is created.\nextern bool LiteNet;\n\nnamespace NNUE {\nstruct Networks;",
+    )
+    patch(
+      "evaluate.cpp",
+      "// Evaluate is the evaluator for the outer world." to
+        "#if defined(__LITE_NET__)\nbool Eval::LiteNet = true;\n#else\nbool Eval::LiteNet = false;\n#endif\n\n" +
+          "// Evaluate is the evaluator for the outer world.",
+      "    bool smallNet           = use_smallnet(pos);" to
+        "    bool smallNet           = LiteNet || use_smallnet(pos);",
+      "    if (smallNet && (std::abs(nnue) < 277))" to
+        "    if (!LiteNet && smallNet && (std::abs(nnue) < 277))",
+      "    auto [psqt, positional] = networks.big.evaluate(pos, *accumulators, caches->big);" to
+        "    auto [psqt, positional] = LiteNet\n" +
+          "                              ? networks.small.evaluate(pos, *accumulators, caches->small)\n" +
+          "                              : networks.big.evaluate(pos, *accumulators, caches->big);",
+    )
+    patch(
+      "engine.cpp",
+      "    networks->big.verify(options[\"EvalFile\"], onVerifyNetworks);" to
+        "    if (!Eval::LiteNet)\n        networks->big.verify(options[\"EvalFile\"], onVerifyNetworks);",
+      "        networks_.big.load(binaryDirectory, options[\"EvalFile\"]);" to
+        "        if (!Eval::LiteNet)\n            networks_.big.load(binaryDirectory, options[\"EvalFile\"]);",
+    )
+  }
+}
+
 // Patch Stockfish source for MSVC compatibility (8MB thread stack size)
 tasks.register("patchStockfishSource") {
   description = "Patch Stockfish source for MSVC compatibility"
   group = "Resources"
-  dependsOn("downloadStockfishSource")
+  dependsOn("downloadStockfishSource", "patchStockfishForRuntimeLite")
   val threadHeader = layout.projectDirectory.file("cpp/stockfish/thread_win32_osx.h")
   inputs.file(threadHeader)
   outputs.file(threadHeader)
@@ -340,7 +395,7 @@ tasks.register("compileJvmNative") {
 tasks.register("compileIosNative") {
   description = "Compile Stockfish static library for iOS using CMake"
   group = "Resources"
-  dependsOn("downloadStockfishSource", "downloadNnueNetworks")
+  dependsOn("downloadStockfishSource", "patchStockfishForRuntimeLite", "downloadNnueNetworks")
   inputs.dir(layout.projectDirectory.dir("src/iosMain/cpp"))
   inputs.dir(layout.projectDirectory.dir("cpp/stockfish")).optional()
   outputs.dir(layout.buildDirectory.dir("ios-native"))
@@ -471,6 +526,9 @@ tasks.register("generateNnueConfig") {
         |package fr.axl_lvy.stockfish_multiplatform
         |
         |internal val NNUE_FILES = listOf("nn-c288c895ea92.nnue", "nn-37f18f62d772.nnue")
+        |
+        |/** Variant of the networks this artifact bundles. */
+        |internal val BUNDLED_VARIANT = StockfishVariant.FULL
         """
           .trimMargin()
           .trim() + "\n"

@@ -176,7 +176,7 @@ extern "C" {
 
 JNIEXPORT void JNICALL
 Java_fr_axl_1lvy_stockfish_1multiplatform_JniStockfishEngine_startEngine(
-        JNIEnv* env, jobject, jstring nnuePath) {
+        JNIEnv* env, jobject, jstring nnuePath, jboolean lite) {
     JvmSignalGuard signalGuard;
 
     std::call_once(g_initFlag, []() {
@@ -201,6 +201,8 @@ Java_fr_axl_1lvy_stockfish_1multiplatform_JniStockfishEngine_startEngine(
     }
 
     std::lock_guard<std::mutex> engineLock(g_engineMutex);
+    // Read by the Engine constructor, which loads the networks.
+    Eval::LiteNet = lite == JNI_TRUE;
     g_engine = new Engine(path);
     registerCallbacks();
 
@@ -210,15 +212,14 @@ Java_fr_axl_1lvy_stockfish_1multiplatform_JniStockfishEngine_startEngine(
     // Explicitly set EvalFile options to absolute paths so the engine reloads
     // from the correct location.
     if (!nnueDir.empty()) {
-        std::string bigPath   = nnueDir + "/" + EvalFileDefaultNameBig;
-        std::istringstream isBig("name EvalFile value " + bigPath);
-        g_engine->get_options().setoption(isBig);
-        // In lite builds EvalFileDefaultNameSmall is empty — skip it.
-        if (strlen(EvalFileDefaultNameSmall) > 0) {
-            std::string smallPath = nnueDir + "/" + EvalFileDefaultNameSmall;
-            std::istringstream isSmall("name EvalFileSmall value " + smallPath);
-            g_engine->get_options().setoption(isSmall);
+        if (!Eval::LiteNet) {
+            std::string bigPath = nnueDir + "/" + EvalFileDefaultNameBig;
+            std::istringstream isBig("name EvalFile value " + bigPath);
+            g_engine->get_options().setoption(isBig);
         }
+        std::string smallPath = nnueDir + "/" + EvalFileDefaultNameSmall;
+        std::istringstream isSmall("name EvalFileSmall value " + smallPath);
+        g_engine->get_options().setoption(isSmall);
     }
 #endif
 }
