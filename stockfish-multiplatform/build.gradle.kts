@@ -102,7 +102,12 @@ kotlin {
       implementation(libs.kotlinx.coroutines.test)
     }
 
-    commonMain.get().kotlin.srcDir(layout.buildDirectory.dir("generated/artifact"))
+    commonMain
+      .get()
+      .kotlin
+      .srcDir(
+        files(layout.buildDirectory.dir("generated/artifact")).builtBy("generateArtifactConfig")
+      )
     jvmTest.get().kotlin.srcDir("src/jvmTestSupport/kotlin")
     getByName("androidHostTest").kotlin.srcDir("src/jvmTestSupport/kotlin")
     getByName("androidDeviceTest") {

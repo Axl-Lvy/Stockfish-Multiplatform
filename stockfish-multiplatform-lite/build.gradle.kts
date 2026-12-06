@@ -96,7 +96,9 @@ kotlin {
   sourceSets {
     commonMain {
       kotlin.srcDir("$fullModuleDir/src/commonMain/kotlin")
-      kotlin.srcDir(layout.buildDirectory.dir("generated/artifact"))
+      kotlin.srcDir(
+        files(layout.buildDirectory.dir("generated/artifact")).builtBy("generateArtifactConfig")
+      )
       dependencies { implementation(libs.kotlinx.coroutines.core) }
     }
     commonTest {
