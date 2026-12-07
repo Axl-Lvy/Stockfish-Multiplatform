@@ -1,7 +1,7 @@
 package fr.axl_lvy.stockfish_multiplatform
 
-internal abstract class JniStockfishEngine : RawEngine {
-  private external fun startEngine(nnuePath: String?)
+internal abstract class JniStockfishEngine(private val variant: StockfishVariant) : RawEngine {
+  private external fun startEngine(nnuePath: String?, lite: Boolean)
 
   private external fun nativeSendCommand(cmd: String)
 
@@ -13,7 +13,7 @@ internal abstract class JniStockfishEngine : RawEngine {
 
   fun init() {
     val nnuePath = loadNativeLibrary()
-    startEngine(nnuePath)
+    startEngine(nnuePath, lite = variant == StockfishVariant.LITE)
   }
 
   override fun send(command: String) = nativeSendCommand(command)

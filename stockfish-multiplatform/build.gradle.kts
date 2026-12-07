@@ -102,7 +102,26 @@ kotlin {
       implementation(libs.kotlinx.coroutines.test)
     }
 
-    wasmJsMain.get().kotlin.srcDir(layout.buildDirectory.dir("generated/wasmCdn"))
+    commonMain
+      .get()
+      .kotlin
+      .srcDir(
+        files(layout.buildDirectory.dir("generated/artifact")).builtBy("generateArtifactConfig")
+      )
+    jvmTest.get().kotlin.srcDir("src/jvmTestSupport/kotlin")
+    getByName("androidHostTest").kotlin.srcDir("src/jvmTestSupport/kotlin")
+    getByName("androidDeviceTest") {
+      kotlin.srcDir("src/androidDeviceTestSupport/kotlin")
+      resources.srcDir(layout.buildDirectory.dir("networks"))
+    }
+    val iosTest = maybeCreate("iosTest").apply { dependsOn(commonTest.get()) }
+    getByName("iosArm64Test").dependsOn(iosTest)
+    getByName("iosSimulatorArm64Test").dependsOn(iosTest)
+    getByName("iosX64Test").dependsOn(iosTest)
+    getByName("wasmJsTest") {
+      kotlin.srcDir("src/wasmJsTestSupport/kotlin")
+      resources.srcDir(layout.buildDirectory.dir("test-web-engine"))
+    }
     androidMain.dependencies { implementation(libs.android.startup) }
   }
 }
@@ -169,7 +188,6 @@ tasks.register("createResourceDirectories") {
   doLast {
     mkdir("src/jvmMain/resources/stockfish")
     mkdir("src/iosMain/resources/stockfish")
-    mkdir("src/wasmJsMain/resources/stockfish")
   }
 }
 
@@ -198,7 +216,7 @@ tasks.register<Download>("downloadNnueBig") {
   description = "Download Stockfish big NNUE network"
   group = "Resources"
   src("https://tests.stockfishchess.org/api/nn/nn-c288c895ea92.nnue")
-  dest(layout.projectDirectory.file("src/jvmMain/resources/stockfish/nn-c288c895ea92.nnue"))
+  dest(layout.buildDirectory.file("networks/nn-c288c895ea92.nnue"))
   onlyIfModified(true)
   overwrite(false)
 }
@@ -207,7 +225,7 @@ tasks.register<Download>("downloadNnueSmall") {
   description = "Download Stockfish small NNUE network"
   group = "Resources"
   src("https://tests.stockfishchess.org/api/nn/nn-37f18f62d772.nnue")
-  dest(layout.projectDirectory.file("src/jvmMain/resources/stockfish/nn-37f18f62d772.nnue"))
+  dest(layout.buildDirectory.file("networks/nn-37f18f62d772.nnue"))
   onlyIfModified(true)
   overwrite(false)
 }
@@ -218,11 +236,66 @@ tasks.register("downloadNnueNetworks") {
   dependsOn("downloadNnueBig", "downloadNnueSmall")
 }
 
+// Patch Stockfish so the lite network choice is made at runtime (Eval::LiteNet), not at compile
+// time. The lite module still defines __LITE_NET__, which only changes the flag's default.
+tasks.register("patchStockfishForRuntimeLite") {
+  description = "Patch Stockfish to choose the lite network at runtime"
+  group = "Resources"
+  dependsOn("downloadStockfishSource")
+  val sfDir = layout.projectDirectory.dir("cpp/stockfish")
+  outputs.upToDateWhen { false }
+  doLast {
+    val dir = sfDir.asFile
+    fun patch(name: String, vararg replacements: Pair<String, String>) {
+      val file = dir.resolve(name)
+      var src = file.readText()
+      if (src.contains("LiteNet")) return
+      if (name != "evaluate.h" && src.contains("__LITE_NET__")) {
+        throw GradleException(
+          "$file carries the old compile-time lite patch: delete $dir and build again"
+        )
+      }
+      for ((from, to) in replacements) {
+        if (!src.contains(from)) throw GradleException("Cannot patch $file: text not found:\n$from")
+        src = src.replace(from, to)
+      }
+      file.writeText(src)
+    }
+    patch(
+      "evaluate.h",
+      "namespace NNUE {\nstruct Networks;" to
+        "// When true, the engine loads and evaluates with the small network only. Set it before the\n" +
+          "// Engine is created.\nextern bool LiteNet;\n\nnamespace NNUE {\nstruct Networks;",
+    )
+    patch(
+      "evaluate.cpp",
+      "// Evaluate is the evaluator for the outer world." to
+        "#if defined(__LITE_NET__)\nbool Eval::LiteNet = true;\n#else\nbool Eval::LiteNet = false;\n#endif\n\n" +
+          "// Evaluate is the evaluator for the outer world.",
+      "    bool smallNet           = use_smallnet(pos);" to
+        "    bool smallNet           = LiteNet || use_smallnet(pos);",
+      "    if (smallNet && (std::abs(nnue) < 277))" to
+        "    if (!LiteNet && smallNet && (std::abs(nnue) < 277))",
+      "    auto [psqt, positional] = networks.big.evaluate(pos, *accumulators, caches->big);" to
+        "    auto [psqt, positional] = LiteNet\n" +
+          "                              ? networks.small.evaluate(pos, *accumulators, caches->small)\n" +
+          "                              : networks.big.evaluate(pos, *accumulators, caches->big);",
+    )
+    patch(
+      "engine.cpp",
+      "    networks->big.verify(options[\"EvalFile\"], onVerifyNetworks);" to
+        "    if (!Eval::LiteNet)\n        networks->big.verify(options[\"EvalFile\"], onVerifyNetworks);",
+      "        networks_.big.load(binaryDirectory, options[\"EvalFile\"]);" to
+        "        if (!Eval::LiteNet)\n            networks_.big.load(binaryDirectory, options[\"EvalFile\"]);",
+    )
+  }
+}
+
 // Patch Stockfish source for MSVC compatibility (8MB thread stack size)
 tasks.register("patchStockfishSource") {
   description = "Patch Stockfish source for MSVC compatibility"
   group = "Resources"
-  dependsOn("downloadStockfishSource")
+  dependsOn("downloadStockfishSource", "patchStockfishForRuntimeLite")
   val threadHeader = layout.projectDirectory.file("cpp/stockfish/thread_win32_osx.h")
   inputs.file(threadHeader)
   outputs.file(threadHeader)
@@ -340,14 +413,14 @@ tasks.register("compileJvmNative") {
 tasks.register("compileIosNative") {
   description = "Compile Stockfish static library for iOS using CMake"
   group = "Resources"
-  dependsOn("downloadStockfishSource", "downloadNnueNetworks")
+  dependsOn("downloadStockfishSource", "patchStockfishForRuntimeLite", "downloadNnueNetworks")
   inputs.dir(layout.projectDirectory.dir("src/iosMain/cpp"))
   inputs.dir(layout.projectDirectory.dir("cpp/stockfish")).optional()
   outputs.dir(layout.buildDirectory.dir("ios-native"))
   onlyIf { System.getProperty("os.name").lowercase().contains("mac") }
   doLast {
     val cmakeSrcDir = layout.projectDirectory.dir("src/iosMain/cpp").asFile.absolutePath
-    val nnueDir = layout.projectDirectory.dir("src/jvmMain/resources/stockfish").asFile.absolutePath
+    val nnueDir = layout.buildDirectory.dir("networks").get().asFile.absolutePath
 
     data class IosTarget(val archDir: String, val arch: String, val sysroot: String?)
 
@@ -384,8 +457,7 @@ tasks.register("compileIosNative") {
   }
 }
 
-// WASM - Download Stockfish .wasm binary from npm package
-// The .js file is committed to the repo (patched for blob Worker URL handling).
+// The wasm tests serve the npm engine files locally, so no test downloads from the CDN.
 tasks.register<Download>("downloadStockfishWasmPackage") {
   description = "Download Stockfish.js npm package"
   group = "Resources"
@@ -394,23 +466,21 @@ tasks.register<Download>("downloadStockfishWasmPackage") {
   onlyIfModified(true)
 }
 
-tasks.register("extractStockfishWasm") {
-  description = "Extract Stockfish .wasm binary from npm package"
+tasks.register<Copy>("extractStockfishWasm") {
+  description = "Extract the Stockfish web engine files that the wasm tests serve locally"
   group = "Resources"
-  dependsOn("downloadStockfishWasmPackage", "createResourceDirectories")
-  inputs.file(layout.buildDirectory.file("stockfish-js-package.tgz"))
-  outputs.file(layout.projectDirectory.file("src/wasmJsMain/resources/stockfish/stockfish-18.wasm"))
-  doLast {
-    copy {
-      from(tarTree(resources.gzip(layout.buildDirectory.file("stockfish-js-package.tgz"))))
-      into(layout.buildDirectory.dir("stockfish-js-extracted"))
-    }
-    copy {
-      from(layout.buildDirectory.file("stockfish-js-extracted/package/bin/stockfish-18.wasm"))
-      into(layout.projectDirectory.dir("src/wasmJsMain/resources/stockfish"))
-    }
-    delete(layout.buildDirectory.dir("stockfish-js-extracted"))
+  dependsOn("downloadStockfishWasmPackage")
+  from(tarTree(resources.gzip(layout.buildDirectory.file("stockfish-js-package.tgz")))) {
+    include(
+      "package/bin/stockfish-18.js",
+      "package/bin/stockfish-18.wasm",
+      "package/bin/stockfish-18-lite.js",
+      "package/bin/stockfish-18-lite.wasm",
+    )
+    eachFile { path = name }
+    includeEmptyDirs = false
   }
+  into(layout.buildDirectory.dir("test-web-engine/stockfish-test"))
 }
 
 // Register a task that downloads/compiles everything needed
@@ -426,12 +496,28 @@ tasks.register("DownloadCompile") {
   )
 }
 
-tasks.named("jvmProcessResources") { dependsOn("downloadNnueNetworks", "compileJvmNative") }
+tasks.named("jvmProcessResources") { dependsOn("compileJvmNative") }
 
-tasks.named("wasmJsProcessResources") { dependsOn("extractStockfishWasm") }
+// Tests install the engine from the downloaded networks, into a folder under build/, so no test
+// downloads at test time or touches the home folder.
+tasks.withType<Test>().configureEach {
+  dependsOn("downloadNnueNetworks")
+  systemProperty(
+    "stockfish.testNetworks",
+    layout.buildDirectory.dir("networks").get().asFile.absolutePath,
+  )
+  systemProperty(
+    "stockfish-multiplatform.storageDirectory",
+    layout.buildDirectory.dir("tmp/test-engine").get().asFile.absolutePath,
+  )
+}
+
+tasks.named("wasmJsTestProcessResources") { dependsOn("extractStockfishWasm") }
 
 afterEvaluate {
-  tasks.matching { it.name.contains("JavaRes") }.configureEach { dependsOn("copyNnueToAndroid") }
+  tasks
+    .matching { it.name.contains("DeviceTest") && it.name.contains("JavaRes") }
+    .configureEach { dependsOn("downloadNnueNetworks") }
   tasks
     .matching { it.name.contains("merge") && it.name.contains("JniLibFolders") }
     .configureEach { dependsOn("compileAndroidNative") }
@@ -448,9 +534,34 @@ tasks.named("clean") {
     delete(layout.projectDirectory.dir("cpp/stockfish"))
     delete(layout.projectDirectory.dir("src/androidHostTest/jniLibs"))
     delete(layout.projectDirectory.dir("src/androidMain/jniLibs"))
-    delete(layout.projectDirectory.dir("src/androidMain/resources/stockfish"))
-    delete(layout.projectDirectory.dir("src/androidHostTest/resources/stockfish"))
     logger.lifecycle("Cleaned Stockfish resources and source directories")
+  }
+}
+
+// Generate ArtifactConfig.kt: which engine this artifact ships, shared by every platform.
+tasks.register("generateArtifactConfig") {
+  description = "Generate ArtifactConfig.kt with the artifact's bundled engine"
+  group = "Resources"
+  val outputDir = layout.buildDirectory.dir("generated/artifact")
+  outputs.dir(outputDir)
+  doLast {
+    val dir = outputDir.get().asFile
+    dir.mkdirs()
+    dir
+      .resolve("ArtifactConfig.kt")
+      .writeText(
+        """
+        |package fr.axl_lvy.stockfish_multiplatform
+        |
+        |/** Variant of the engine this artifact ships or installs by default. */
+        |internal val BUNDLED_VARIANT = StockfishVariant.FULL
+        |
+        |/** Whether this artifact ships its networks, so nothing is installed at runtime. */
+        |internal const val NETWORKS_BUNDLED = false
+        """
+          .trimMargin()
+          .trim() + "\n"
+      )
   }
 }
 
@@ -478,59 +589,13 @@ tasks.register("generateNnueConfig") {
   }
 }
 
-tasks.register("generateWasmCdnConfig") {
-  description = "Generate WasmCdnConfig.kt with CDN URLs for Stockfish WASM files"
-  group = "Resources"
-  val outputDir = layout.buildDirectory.dir("generated/wasmCdn")
-  outputs.dir(outputDir)
-  doLast {
-    val dir = outputDir.get().asFile
-    dir.mkdirs()
-    dir
-      .resolve("WasmCdnConfig.kt")
-      .writeText(
-        """
-        |package fr.axl_lvy.stockfish_multiplatform
-        |
-        |internal const val STOCKFISH_JS_CDN_URL = "https://unpkg.com/stockfish@18.0.5/bin/stockfish-18.js"
-        |internal const val STOCKFISH_WASM_CDN_URL = "https://unpkg.com/stockfish@18.0.5/bin/stockfish-18.wasm"
-        |internal const val STOCKFISH_WASM_SIZE_BYTES = 113_007_340L
-        """
-          .trimMargin()
-          .trim() + "\n"
-      )
-  }
-}
-
 tasks.configureEach {
   if (
     name.contains("compileKotlin") ||
       name.startsWith("compileAndroid") ||
       name.contains("sourcesJar", ignoreCase = true)
   ) {
-    dependsOn("generateNnueConfig", "generateWasmCdnConfig")
-  }
-}
-
-// Copy NNUE files to Android resources and host test resources
-tasks.register("copyNnueToAndroid") {
-  description = "Copy NNUE network files to Android resources and host test resources"
-  group = "Resources"
-  dependsOn("downloadNnueNetworks")
-  doLast {
-    val nnueFiles = listOf("nn-c288c895ea92.nnue", "nn-37f18f62d772.nnue")
-    val dirs =
-      listOf(
-        layout.projectDirectory.dir("src/androidMain/resources/stockfish").asFile,
-        layout.projectDirectory.dir("src/androidHostTest/resources/stockfish").asFile,
-      )
-    for (dir in dirs) {
-      dir.mkdirs()
-      for (nnue in nnueFiles) {
-        val src = layout.projectDirectory.file("src/jvmMain/resources/stockfish/$nnue").asFile
-        if (src.exists()) src.copyTo(file("${dir.absolutePath}/$nnue"), overwrite = true)
-      }
-    }
+    dependsOn("generateNnueConfig", "generateArtifactConfig")
   }
 }
 

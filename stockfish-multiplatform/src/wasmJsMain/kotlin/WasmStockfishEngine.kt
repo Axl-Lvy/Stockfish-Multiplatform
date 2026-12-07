@@ -79,50 +79,111 @@ private external fun postToWorker(worker: JsAny, message: JsString)
 
 @JsFun("(worker) => worker.terminate()") private external fun terminateWorker(worker: JsAny)
 
-// The engine binary is up to ~110 MB, so it is fetched once per page and its blob URLs are shared
-// by
-// every engine created afterwards. The promise is cached rather than its result so that a start()
-// cancelled mid-download leaves the download to the next one instead of discarding it.
-private var workerUrlPromise: JsAny? = null
+@JsFun(
+  """(workerUrl) => {
+  var parts = workerUrl.split('#');
+  URL.revokeObjectURL(parts[0]);
+  URL.revokeObjectURL(parts[1].split('|')[0]);
+}"""
+)
+private external fun revokeWorkerUrl(workerUrl: JsString)
 
-private suspend fun stockfishWorkerUrl(): JsString {
-  val promise = workerUrlPromise ?: startEngineDownload()
-  return suspendCancellableCoroutine { cont ->
+/**
+ * One download of a web engine build in this page. A build is up to ~110 MB, so the page fetches it
+ * once and shares its blob URLs with every engine started afterwards.
+ */
+private class WebDownload(files: StockfishWebFiles) {
+  var onProgress: (received: Long) -> Unit = {}
+  var onFinish: (error: String?) -> Unit = {}
+  var workerUrl: JsString? = null
+  val promise: JsAny =
+    fetchStockfishWorkerUrlAsync(
+      files.jsUrl.toJsString(),
+      files.wasmUrl.toJsString(),
+      onProgress = { received -> onProgress(received.toLong()) },
+    )
+}
+
+// The promise is cached rather than its result, so that a start() cancelled mid-download leaves the
+// download to the next one instead of discarding it.
+private val downloads = HashMap<StockfishWebFiles, WebDownload>()
+
+private fun download(files: StockfishWebFiles): WebDownload =
+  downloads[files]
+    ?: WebDownload(files).also { download ->
+      downloads[files] = download
+      bridgePromise(
+        download.promise,
+        resolve = { url ->
+          download.workerUrl = url.unsafeCast<JsString>()
+          download.onFinish(null)
+        },
+        reject = { error ->
+          // Forget the failed download so the next start or install retries it.
+          if (downloads[files] === download) downloads.remove(files)
+          download.onFinish(error.toString())
+        },
+      )
+    }
+
+private suspend fun awaitDownload(download: WebDownload): JsString =
+  suspendCancellableCoroutine { cont ->
     bridgePromise(
-      promise,
+      download.promise,
       resolve = { value -> cont.resume(value.unsafeCast<JsString>()) },
       reject = { error -> cont.resumeWithException(RuntimeException(error.toString())) },
     )
   }
+
+/** Worker URL of [files]. A download that this call starts reports to [stockfishDownload]. */
+private suspend fun startWorkerUrl(files: StockfishWebFiles): JsString {
+  downloads[files]?.let {
+    return awaitDownload(it)
+  }
+  val download = download(files)
+  val total = files.wasmSizeBytes
+  engineDownloadState.value = EngineDownload.InProgress(0, total)
+  download.onProgress = { received ->
+    engineDownloadState.value = EngineDownload.InProgress(received, total)
+  }
+  download.onFinish = { error ->
+    engineDownloadState.value =
+      if (error == null) EngineDownload.Done else EngineDownload.Failed(error)
+  }
+  return awaitDownload(download)
 }
 
-private fun startEngineDownload(): JsAny {
-  engineDownloadState.value = EngineDownload.InProgress(0, STOCKFISH_WASM_SIZE_BYTES)
-  val promise =
-    fetchStockfishWorkerUrlAsync(
-      STOCKFISH_JS_CDN_URL.toJsString(),
-      STOCKFISH_WASM_CDN_URL.toJsString(),
-      onProgress = { received ->
-        engineDownloadState.value =
-          EngineDownload.InProgress(received.toLong(), STOCKFISH_WASM_SIZE_BYTES)
-      },
-    )
-  workerUrlPromise = promise
-  bridgePromise(
-    promise,
-    resolve = { engineDownloadState.value = EngineDownload.Done },
-    reject = { error ->
-      // Forget the failed download so the next engine retries it.
-      if (workerUrlPromise === promise) {
-        workerUrlPromise = null
-      }
-      engineDownloadState.value = EngineDownload.Failed(error.toString())
-    },
-  )
-  return promise
+/** Downloads [files] into this page, unless it has them, reporting progress to [onProgress]. */
+internal suspend fun fetchWebFiles(
+  files: StockfishWebFiles,
+  onProgress: (received: Long, total: Long) -> Unit,
+) {
+  val download = download(files)
+  if (download.workerUrl != null) return
+  download.onProgress = { received -> onProgress(received, files.wasmSizeBytes) }
+  download.onFinish = {}
+  try {
+    awaitDownload(download)
+  } finally {
+    download.onProgress = {}
+  }
 }
 
-internal class WasmRawEngine : RawEngine {
+/** Whether this page already holds [files]. */
+internal fun hasWebFiles(files: StockfishWebFiles): Boolean = downloads[files]?.workerUrl != null
+
+/** Frees the finished downloads of every build except [keep]. Call it with no engine running. */
+internal fun releaseWebFilesExcept(keep: StockfishWebFiles?) {
+  val released = downloads.filter { (files, download) ->
+    files != keep && download.workerUrl != null
+  }
+  for ((files, download) in released) {
+    downloads.remove(files)
+    download.workerUrl?.let(::revokeWorkerUrl)
+  }
+}
+
+internal class WasmRawEngine(private val files: StockfishWebFiles) : RawEngine {
   private var worker: JsAny? = null
   private val messageQueue = ArrayDeque<String>()
   private var pendingContinuation: Continuation<String>? = null
@@ -133,7 +194,7 @@ internal class WasmRawEngine : RawEngine {
 
   suspend fun start() {
     // Created only once the URL is in hand, so a cancelled start() cannot leave a worker behind.
-    val w = createWorker(stockfishWorkerUrl())
+    val w = createWorker(startWorkerUrl(files))
     onWorkerMessage(
       w,
       callback = { data: JsString ->

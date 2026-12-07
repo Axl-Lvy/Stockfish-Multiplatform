@@ -41,6 +41,8 @@ class EngineDownloadTest {
   @Test
   fun downloadIsDoneOnceAnEngineIsCreated() =
     runTest(timeout = 5.minutes) {
+      installTestEngine()
+
       getStockfish().close()
 
       stockfishDownload.value shouldBe EngineDownload.Done

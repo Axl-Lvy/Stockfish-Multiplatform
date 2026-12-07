@@ -96,6 +96,9 @@ kotlin {
   sourceSets {
     commonMain {
       kotlin.srcDir("$fullModuleDir/src/commonMain/kotlin")
+      kotlin.srcDir(
+        files(layout.buildDirectory.dir("generated/artifact")).builtBy("generateArtifactConfig")
+      )
       dependencies { implementation(libs.kotlinx.coroutines.core) }
     }
     commonTest {
@@ -123,11 +126,16 @@ kotlin {
       dependencies { implementation(libs.android.startup) }
     }
 
-    wasmJsMain {
-      kotlin.srcDir("$fullModuleDir/src/wasmJsMain/kotlin")
-      kotlin.srcDir(layout.buildDirectory.dir("generated/wasmCdn"))
+    wasmJsMain { kotlin.srcDir("$fullModuleDir/src/wasmJsMain/kotlin") }
+    wasmJsTest {
+      kotlin.srcDir("$fullModuleDir/src/wasmJsTestSupport/kotlin")
+      resources.srcDir(layout.buildDirectory.dir("test-web-engine"))
     }
-    wasmJsTest { kotlin.srcDir("$fullModuleDir/src/wasmJsTest/kotlin") }
+    jvmTest { kotlin.srcDir("$fullModuleDir/src/jvmTestSupport/kotlin") }
+    getByName("androidHostTest").kotlin.srcDir("$fullModuleDir/src/jvmTestSupport/kotlin")
+    getByName("androidDeviceTest")
+      .kotlin
+      .srcDir("$fullModuleDir/src/androidDeviceTestSupport/kotlin")
 
     val iosMain =
       maybeCreate("iosMain").apply {
@@ -137,6 +145,14 @@ kotlin {
     getByName("iosArm64Main").dependsOn(iosMain)
     getByName("iosSimulatorArm64Main").dependsOn(iosMain)
     getByName("iosX64Main").dependsOn(iosMain)
+    val iosTest =
+      maybeCreate("iosTest").apply {
+        dependsOn(commonTest.get())
+        kotlin.srcDir("$fullModuleDir/src/iosTest/kotlin")
+      }
+    getByName("iosArm64Test").dependsOn(iosTest)
+    getByName("iosSimulatorArm64Test").dependsOn(iosTest)
+    getByName("iosX64Test").dependsOn(iosTest)
   }
 }
 
@@ -192,6 +208,33 @@ mavenPublishing {
   }
 }
 
+// Generate ArtifactConfig.kt: which engine this artifact ships, shared by every platform.
+tasks.register("generateArtifactConfig") {
+  description = "Generate ArtifactConfig.kt with the artifact's bundled engine"
+  group = "Resources"
+  val outputDir = layout.buildDirectory.dir("generated/artifact")
+  outputs.dir(outputDir)
+  doLast {
+    val dir = outputDir.get().asFile
+    dir.mkdirs()
+    dir
+      .resolve("ArtifactConfig.kt")
+      .writeText(
+        """
+        |package fr.axl_lvy.stockfish_multiplatform
+        |
+        |/** Variant of the engine this artifact ships or installs by default. */
+        |internal val BUNDLED_VARIANT = StockfishVariant.LITE
+        |
+        |/** Whether this artifact ships its networks, so nothing is installed at runtime. */
+        |internal const val NETWORKS_BUNDLED = true
+        """
+          .trimMargin()
+          .trim() + "\n"
+      )
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Generate NnueConfig.kt with lite NNUE filenames
 // ---------------------------------------------------------------------------
@@ -217,37 +260,13 @@ tasks.register("generateNnueConfig") {
   }
 }
 
-tasks.register("generateWasmCdnConfig") {
-  description = "Generate WasmCdnConfig.kt with CDN URLs for Stockfish WASM lite files"
-  group = "Resources"
-  val outputDir = layout.buildDirectory.dir("generated/wasmCdn")
-  outputs.dir(outputDir)
-  doLast {
-    val dir = outputDir.get().asFile
-    dir.mkdirs()
-    dir
-      .resolve("WasmCdnConfig.kt")
-      .writeText(
-        """
-        |package fr.axl_lvy.stockfish_multiplatform
-        |
-        |internal const val STOCKFISH_JS_CDN_URL = "https://unpkg.com/stockfish@18.0.5/bin/stockfish-18-lite.js"
-        |internal const val STOCKFISH_WASM_CDN_URL = "https://unpkg.com/stockfish@18.0.5/bin/stockfish-18-lite.wasm"
-        |internal const val STOCKFISH_WASM_SIZE_BYTES = 7_093_151L
-        """
-          .trimMargin()
-          .trim() + "\n"
-      )
-  }
-}
-
 tasks.configureEach {
   if (
     name.contains("compileKotlin") ||
       name.startsWith("compileAndroid") ||
       name.contains("sourcesJar", ignoreCase = true)
   ) {
-    dependsOn("generateNnueConfig", "generateWasmCdnConfig")
+    dependsOn("generateNnueConfig", "generateArtifactConfig")
   }
 }
 
@@ -300,95 +319,6 @@ tasks.register("patchStockfishForLite") {
         evaluateH.writeText(patchedFinal)
       }
     }
-
-    // Patch evaluate.cpp — when __LITE_NET__, always use small network only
-    val evaluateCpp = file("$sfDir/evaluate.cpp")
-    if (evaluateCpp.exists()) {
-      var src = evaluateCpp.readText()
-      if (!src.contains("__LITE_NET__")) {
-        // Patch the main evaluate() function
-        src =
-          src.replace(
-            """    bool smallNet           = use_smallnet(pos);
-    auto [psqt, positional] = smallNet ? networks.small.evaluate(pos, accumulators, caches.small)
-                                       : networks.big.evaluate(pos, accumulators, caches.big);
-
-    Value nnue = (125 * psqt + 131 * positional) / 128;
-
-    // Re-evaluate the position when higher eval accuracy is worth the time spent
-    if (smallNet && (std::abs(nnue) < 277))
-    {
-        std::tie(psqt, positional) = networks.big.evaluate(pos, accumulators, caches.big);
-        nnue                       = (125 * psqt + 131 * positional) / 128;
-        smallNet                   = false;
-    }""",
-            """#ifdef __LITE_NET__
-    auto [psqt, positional] = networks.small.evaluate(pos, accumulators, caches.small);
-    bool smallNet           = true;
-#else
-    bool smallNet           = use_smallnet(pos);
-    auto [psqt, positional] = smallNet ? networks.small.evaluate(pos, accumulators, caches.small)
-                                       : networks.big.evaluate(pos, accumulators, caches.big);
-#endif
-
-    Value nnue = (125 * psqt + 131 * positional) / 128;
-
-#ifndef __LITE_NET__
-    // Re-evaluate the position when higher eval accuracy is worth the time spent
-    if (smallNet && (std::abs(nnue) < 277))
-    {
-        std::tie(psqt, positional) = networks.big.evaluate(pos, accumulators, caches.big);
-        nnue                       = (125 * psqt + 131 * positional) / 128;
-        smallNet                   = false;
-    }
-#endif""",
-          )
-
-        // Patch the trace() function
-        src =
-          src.replace(
-            """    auto [psqt, positional] = networks.big.evaluate(pos, *accumulators, caches->big);""",
-            """#ifdef __LITE_NET__
-    auto [psqt, positional] = networks.small.evaluate(pos, *accumulators, caches->small);
-#else
-    auto [psqt, positional] = networks.big.evaluate(pos, *accumulators, caches->big);
-#endif""",
-          )
-
-        evaluateCpp.writeText(src)
-      }
-    }
-
-    // Patch engine.cpp — skip big network loading/verification when __LITE_NET__
-    val engineCpp = file("$sfDir/engine.cpp")
-    if (engineCpp.exists()) {
-      var src = engineCpp.readText()
-      if (!src.contains("__LITE_NET__")) {
-        // Patch load_networks()
-        src =
-          src.replace(
-            """        networks_.big.load(binaryDirectory, options["EvalFile"]);
-        networks_.small.load(binaryDirectory, options["EvalFileSmall"]);""",
-            """#ifndef __LITE_NET__
-        networks_.big.load(binaryDirectory, options["EvalFile"]);
-#endif
-        networks_.small.load(binaryDirectory, options["EvalFileSmall"]);""",
-          )
-
-        // Patch verify_networks()
-        src =
-          src.replace(
-            """    networks->big.verify(options["EvalFile"], onVerifyNetworks);
-    networks->small.verify(options["EvalFileSmall"], onVerifyNetworks);""",
-            """#ifndef __LITE_NET__
-    networks->big.verify(options["EvalFile"], onVerifyNetworks);
-#endif
-    networks->small.verify(options["EvalFileSmall"], onVerifyNetworks);""",
-          )
-
-        engineCpp.writeText(src)
-      }
-    }
   }
 }
 
@@ -401,7 +331,6 @@ tasks.register("createResourceDirectories") {
   doLast {
     mkdir("src/jvmMain/resources/stockfish")
     mkdir("src/iosMain/resources/stockfish")
-    mkdir("src/wasmJsMain/resources/stockfish")
   }
 }
 
@@ -589,8 +518,7 @@ tasks.register("compileIosNative") {
 }
 
 // ---------------------------------------------------------------------------
-// WASM — download .wasm binary only (lite variant, renamed to standard name).
-// The .js file is committed to the repo (patched for blob Worker URL handling).
+// The wasm tests serve the npm lite engine files locally, so no test downloads from the CDN.
 // ---------------------------------------------------------------------------
 tasks.register<Download>("downloadStockfishWasmPackage") {
   description = "Download Stockfish.js npm package"
@@ -600,24 +528,16 @@ tasks.register<Download>("downloadStockfishWasmPackage") {
   onlyIfModified(true)
 }
 
-tasks.register("extractStockfishWasm") {
-  description = "Extract Stockfish .wasm binary from npm package (lite variant)"
+tasks.register<Copy>("extractStockfishWasm") {
+  description = "Extract the Stockfish web engine files that the wasm tests serve locally"
   group = "Resources"
-  dependsOn("downloadStockfishWasmPackage", "createResourceDirectories")
-  inputs.file(layout.buildDirectory.file("stockfish-js-package.tgz"))
-  outputs.file(layout.projectDirectory.file("src/wasmJsMain/resources/stockfish/stockfish-18.wasm"))
-  doLast {
-    copy {
-      from(tarTree(resources.gzip(layout.buildDirectory.file("stockfish-js-package.tgz"))))
-      into(layout.buildDirectory.dir("stockfish-js-extracted"))
-    }
-    copy {
-      from(layout.buildDirectory.file("stockfish-js-extracted/package/bin/stockfish-18-lite.wasm"))
-      into(layout.projectDirectory.dir("src/wasmJsMain/resources/stockfish"))
-      rename("stockfish-18-lite\\.wasm", "stockfish-18.wasm")
-    }
-    delete(layout.buildDirectory.dir("stockfish-js-extracted"))
+  dependsOn("downloadStockfishWasmPackage")
+  from(tarTree(resources.gzip(layout.buildDirectory.file("stockfish-js-package.tgz")))) {
+    include("package/bin/stockfish-18-lite.js", "package/bin/stockfish-18-lite.wasm")
+    eachFile { path = name }
+    includeEmptyDirs = false
   }
+  into(layout.buildDirectory.dir("test-web-engine/stockfish-test"))
 }
 
 // ---------------------------------------------------------------------------
@@ -631,7 +551,7 @@ tasks.register("DownloadCompile") {
 
 tasks.named("jvmProcessResources") { dependsOn("downloadNnueNetworks", "compileJvmNative") }
 
-tasks.named("wasmJsProcessResources") { dependsOn("extractStockfishWasm") }
+tasks.named("wasmJsTestProcessResources") { dependsOn("extractStockfishWasm") }
 
 tasks.withType<Test> {
   testLogging {

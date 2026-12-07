@@ -36,6 +36,7 @@ jobs:
             stockfish-multiplatform/cpp/stockfish
             stockfish-multiplatform/build/stockfish-src.tar.gz
             stockfish-multiplatform/src/jvmMain/resources/stockfish
+            stockfish-multiplatform/build/networks
           key: jvm-native-${{ runner.os }}-stockfish-multiplatform-${{ hashFiles('**/src/**/cpp/CMakeLists.txt', 'stockfish-multiplatform/cpp/bridge.cpp', 'stockfish-multiplatform/build.gradle.kts') }}
           restore-keys: |
             jvm-native-${{ runner.os }}-stockfish-multiplatform-
@@ -67,9 +68,8 @@ jobs:
             stockfish-multiplatform/cpp/stockfish
             stockfish-multiplatform/build/stockfish-src.tar.gz
             stockfish-multiplatform/src/jvmMain/resources/stockfish
+            stockfish-multiplatform/build/networks
             stockfish-multiplatform/src/androidMain/jniLibs
-            stockfish-multiplatform/src/androidMain/resources/stockfish
-            stockfish-multiplatform/src/androidHostTest/resources/stockfish
           key: android-native-${{ runner.os }}-stockfish-multiplatform-${{ hashFiles('**/src/**/cpp/CMakeLists.txt', 'stockfish-multiplatform/cpp/bridge.cpp', 'stockfish-multiplatform/build.gradle.kts') }}
           restore-keys: |
             android-native-${{ runner.os }}-stockfish-multiplatform-
@@ -140,6 +140,7 @@ jobs:
             stockfish-multiplatform/build/stockfish-src.tar.gz
             stockfish-multiplatform/build/ios-native
             stockfish-multiplatform/src/jvmMain/resources/stockfish
+            stockfish-multiplatform/build/networks
           key: ios-native-${{ runner.os }}-stockfish-multiplatform-${{ hashFiles('**/src/**/cpp/CMakeLists.txt', 'stockfish-multiplatform/cpp/ios_bridge.cpp', 'stockfish-multiplatform/build.gradle.kts') }}
           restore-keys: |
             ios-native-${{ runner.os }}-stockfish-multiplatform-
@@ -161,7 +162,6 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
-            stockfish-multiplatform/src/wasmJsMain/resources/stockfish
             stockfish-multiplatform/build/stockfish-js-package.tgz
           key: wasm-stockfish-multiplatform-${{ hashFiles('stockfish-multiplatform/build.gradle.kts') }}
           restore-keys: |

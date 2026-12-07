@@ -14,6 +14,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun searchFromStartposReturnsAValidMove() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       engine.setPosition()
       val result = engine.search(depth = 10)
@@ -25,6 +27,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun searchCollectsInfoLinesWithIncreasingDepth() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       engine.setPosition()
       val result = engine.search(depth = 8)
@@ -37,6 +41,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun searchFromFenPosition() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       val fen = "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2"
       engine.setPosition(fen = fen)
@@ -48,6 +54,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun searchFromStartposWithMoves() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       engine.setPosition(moves = listOf("e2e4", "e7e5"))
       val result = engine.search(depth = 10)
@@ -58,6 +66,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun searchWithMovetime() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       engine.setPosition()
       val result = engine.search(moveTime = 500)
@@ -68,6 +78,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun searchWithNodesLimit() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       engine.setPosition()
       val result = engine.search(nodes = 10000)
@@ -78,6 +90,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun onInfoCallbackReceivesEveryInfoLine() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       engine.setPosition()
       val callbackInfos = mutableListOf<SearchInfo>()
@@ -90,6 +104,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun infoLinesContainScores() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       engine.setPosition()
       val result = engine.search(depth = 8)
@@ -100,6 +116,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun setOptionMultiPvProducesMultiplePrincipalVariations() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       engine.setOption("MultiPV", "3")
       engine.setPosition()
@@ -114,6 +132,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun consecutiveSearchesWork() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       engine.setPosition()
       val result1 = engine.search(depth = 5)
@@ -128,6 +148,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun listenerReceivesRawOutputDuringSearch() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       val received = mutableListOf<String>()
       val listener: (String) -> Unit = { received.add(it) }
@@ -145,6 +167,8 @@ class StockfishIntegrationTest {
 
   @Test
   fun mateInOneIsDetected() = runTest {
+    installTestEngine()
+
     getStockfish().use { engine ->
       engine.setPosition(fen = "6k1/5ppp/8/8/8/8/5PPP/4Q1K1 w - - 0 1")
       val result = engine.search(depth = 10)
